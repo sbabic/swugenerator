@@ -73,12 +73,12 @@ software =
                 {
                         filename = "erase_at_end";
                         type = "lua";
-                        encrypted = true;
+                        encrypted = "aes-cbc";
                 },
                 {
                         filename = "display_info";
                         type = "lua";
-                        encrypted = true;
+                        encrypted = "aes-cbc-256";
                 }
         );
 

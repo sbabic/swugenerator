@@ -117,7 +117,7 @@ class SWUGenerator:
         """Returns how the artifact of an entry is processed before packing"""
         cmp = None if self.nocompress else entry.get("compressed")
         delta = not cmp and entry.get("type") == "delta"
-        encrypt = entry.get("encrypted") is True and not self.noencrypt
+        encrypt = bool(entry.get("encrypted")) and not self.noencrypt
         return (cmp, delta, encrypt)
 
     def process_entry(self, entry):
@@ -204,7 +204,17 @@ class SWUGenerator:
                 new.fullfilename = zckheaderfile
 
             # Encrypt if required
-            if "encrypted" in entry and entry["encrypted"] is True and not self.noencrypt:
+            if "encrypted" in entry and bool(entry["encrypted"]) and not self.noencrypt:
+                if isinstance(entry["encrypted"], str) and entry["encrypted"] not in (
+                    "aes-cbc",
+                    "aes-cbc-256",
+                ):
+                    logging.critical(
+                        '"%s" encryption is selected for %s, but swugenerator currently only supports AES-256-CBC',
+                        entry["encrypted"],
+                        entry["filename"],
+                    )
+                    sys.exit(1)
                 if not self.aeskey:
                     logging.critical(
                         "%s must be encrypted, but no encryption key is given",
