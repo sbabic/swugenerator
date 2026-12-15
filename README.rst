@@ -135,6 +135,13 @@ backslashes are escaped as libconfig and JSON require. The script is set in the
 
 Variables of the configuration file are not replaced in the Lua files.
 
+Headers of the files
+--------------------
+
+The headers of the files in the SWU do not depend on the build host; every file
+has mode 0644, owner and group 0, link count 1, time 0, and device 0, and the
+inodes are numbered in order.
+
 Files of 4 GiB and more
 -----------------------
 

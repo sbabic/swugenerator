@@ -13,6 +13,7 @@ class StatResult:
     st_gid: int = 1000
     st_ino: int = 0x111111111
     st_mode: int = 33204
+    st_mtime: float = 0
     st_nlink: int = 1
     st_rdev: int = 0
     st_size: int = 4
@@ -97,6 +98,28 @@ def test_extract_wrong_crc(tmp_path):
 
     with pytest.raises(swu_file.FormatException, match="crc"):
         swu_file.SWUFile(io.BytesIO(bytes(swu))).extract(tmp_path / "out")
+
+
+def test_write_header_fixed_fields(next_artifact, monkeypatch):
+    # the fields do not depend on the file on the host
+    virtual_cpio = io.BytesIO()
+    virtual_swu_file = swu_file.SWUFile(virtual_cpio)
+    artifact0 = next_artifact()
+    monkeypatch.setattr(
+        os,
+        "stat",
+        lambda *_args, **_kwargs: StatResult(
+            st_dev=0x803, st_rdev=0x801, st_mode=0o100600, st_nlink=2
+        ),
+    )
+    virtual_swu_file.write_header(artifact0, crc=0)
+    header = virtual_cpio.getvalue()
+    assert header[14:22] == b"000081A4"  # mode 0100644
+    assert header[22:30] == b"00000000"  # uid
+    assert header[30:38] == b"00000000"  # gid
+    assert header[38:46] == b"00000001"  # nlink
+    assert header[46:54] == b"00000000"  # mtime
+    assert header[62:94] == b"0" * 32  # devmajor, devminor, rdevmajor, rdevminor
 
 
 def test_write_header_crc_format(next_artifact):
