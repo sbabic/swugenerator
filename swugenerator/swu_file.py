@@ -29,16 +29,6 @@ class MagicException(Exception):
 class FormatException(Exception):
     pass
 
-def _major(device):
-    if device == 0:
-        return 0
-    return os.major(device)
-
-def _minor(device):
-    if device == 0:
-        return 0
-    return os.minor(device)
-
 class SWUFile:
     def __init__(self, file):
         """
@@ -137,20 +127,21 @@ class SWUFile:
             if crc is None:
                 crc = self.cpiocrc(cpio_filename)
             base_filename = os.path.basename(cpio_filename)
-            st_dev = statres.st_dev if os.name == "posix" else 0
-            st_rdev = statres.st_rdev if os.name == "posix" else 0
+            # The mode, owner, link count, times, and devices of the files
+            # on the build host are not used by SWUpdate. They are fixed,
+            # so that the SWU does not depend on the host.
             fields = [
                 self.next_renumbered_inode(),
-                statres.st_mode,
-                statres.st_uid,
-                statres.st_gid,
-                statres.st_nlink,
+                stat.S_IFREG | 0o644,  # mode
+                0,  # uid
+                0,  # gid
+                1,  # nlink
                 0,  # mtime
                 statres.st_size,
-                _major(st_dev),
-                _minor(st_dev),
-                _major(st_rdev),
-                _minor(st_rdev),
+                0,  # devmajor
+                0,  # devminor
+                0,  # rdevmajor
+                0,  # rdevminor
                 # Yes, length including last zero byte
                 len(base_filename) + 1,
                 # New CRC Format
