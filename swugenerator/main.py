@@ -272,6 +272,7 @@ def create_swu(args: argparse.Namespace) -> None:
         args.keep_names,
         args.embedded_script,
         args.sign_extra,
+        args.cms_recipient,
     )
     try:
         swu.process()
@@ -469,6 +470,21 @@ def parse_args(args: List[str]) -> None:
     )
 
     parser.add_argument(
+        "--cms-recipient",
+        action="append",
+        default=[],
+        type=lambda p: Path(p).resolve(),
+        help=textwrap.dedent(
+            """\
+            device certificates: sw-description is encrypted asymmetrically
+            with CMS for all of them. A file with one or more PEM certificates,
+            or a directory with such files, can be repeated. Each encrypted
+            artifact gets its aes-key in sw-description: the key of -K, or a
+            random one for each artifact"""
+        ),
+    )
+
+    parser.add_argument(
         "-a",
         "--artifactory",
         default=[],
@@ -616,6 +632,14 @@ def parse_args(args: List[str]) -> None:
             parser.error(str(error))
     elif args.cms_md or args.cms_certfile:
         parser.error("--cms-md and --cms-certfile need -k/--sign with CMS")
+    if args.cms_recipient:
+        if args.func is not create_swu:
+            parser.error("--cms-recipient can be used only with create")
+        if args.encrypt_swdesc:
+            parser.error(
+                "-t/--encrypt-swdesc and --cms-recipient cannot be used together: "
+                "sw-description is encrypted either with AES or with CMS"
+            )
     if args.func is extract_swu:
         # the files are extracted as they are, nothing is written into a SWU
         if args.swu_file or args.sign or args.encryption_key_file != (None, None) \

@@ -13,6 +13,7 @@ class Artifact:
         self.fullfilename = filename
         self.sha256 = ""
         self.ivt = ""
+        self.aeskey = ""
         self.size = 0
         # (compression, delta, encryption) applied to the file
         self.processing = None

@@ -1,6 +1,7 @@
 # Copyright (C) 2022 Stefano Babic
 #
 # SPDX-License-Identifier: GPLv3
+import errno
 import json
 import logging
 import os
@@ -9,7 +10,7 @@ import shutil
 import secrets
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 
 import libconf
 
@@ -60,6 +61,7 @@ class SWUGenerator:
         keep_names=False,
         embedded_scripts=None,
         extra_signers=None,
+        cms_recipients=None,
     ):
         self.extra_signers = list(extra_signers or [])
         validate_signature_layout(bool(crypt), len(self.extra_signers))
@@ -87,11 +89,18 @@ class SWUGenerator:
         self.extra_files = list(extra_files or [])
         # Lua files joined into the embedded-script of sw-description
         self.embedded_scripts = list(embedded_scripts or [])
+        # certificates sw-description is encrypted for with CMS
+        self.cms_recipients = list(cms_recipients or [])
+        self.cms_dir = None
         self.is_json = False
 
     @staticmethod
     def generate_iv():
         return secrets.token_hex(16)
+
+    @staticmethod
+    def generate_key():
+        return secrets.token_hex(32)
 
     def _read_swdesc(self):
         with open(self.swdescription, "r", encoding="utf-8") as f:
@@ -232,7 +241,12 @@ class SWUGenerator:
 
             # Encrypt if required
             if "encrypted" in entry and entry["encrypted"] is True and not self.noencrypt:
-                if not self.aeskey:
+                key = self.aeskey
+                # the key is in the encrypted sw-description: without -K,
+                # each artifact gets its own one
+                if not key and self.cms_recipients:
+                    key = self.generate_key()
+                if not key:
                     logging.critical(
                         "%s must be encrypted, but no encryption key is given",
                         entry["filename"],
@@ -252,11 +266,12 @@ class SWUGenerator:
                 if not self.keep_names:
                     new.newfilename = new.newfilename + "." + "enc"
                 new_path = os.path.join(self.temp.name, new.newfilename)
-                new.encrypt(new_path, self.aeskey, iv)
+                new.encrypt(new_path, key, iv)
                 new.fullfilename = new_path
                 # recompute sha256, now for the encrypted file
                 entry["ivt"] = iv
                 new.ivt = iv
+                new.aeskey = key
 
             for image in self.artifacts:
                 if image.newfilename == new.newfilename:
@@ -281,6 +296,10 @@ class SWUGenerator:
         # with --no-encrypt, keep the ivt set in sw-description, if any
         if processing[2]:
             entry["ivt"] = new.ivt
+            # SWUpdate has no AES key of its own with an asymmetrically
+            # encrypted sw-description: it reads the key of each artifact
+            if self.cms_recipients:
+                entry["aes-key"] = new.aeskey
             entry.setdefault("properties", {}) \
                  .update({ "decrypted-size": str(new.getsize()) })
         if entry.get("compressed") and not self.nocompress:
@@ -365,6 +384,8 @@ class SWUGenerator:
             swd.write(contents)
 
     def process(self):
+        # fail before any artifact is processed
+        recipients = self.collect_cms_recipients()
         self._read_swdesc()
         self._expand_variables()
         self._exec_functions()
@@ -453,8 +474,93 @@ class SWUGenerator:
             sw.encrypt(swdesc_enc, self.aeskey, iv)
             shutil.copyfile(swdesc_enc, sw.fullfilename)
 
+        if recipients:
+            self.encrypt_swdesc_cms(swdesc_filename, recipients)
+
         for artifact in self.artifacts:
             self.cpiofile.addartifacttoswu(artifact.fullfilename)
+
+    PEM_CERT = re.compile(
+        r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL
+    )
+
+    def collect_cms_recipients(self):
+        """Returns the recipient certificates, one PEM certificate each
+
+        A recipient is a file with one or more PEM certificates, or a
+        directory with such files. openssl reads only the first certificate
+        of a file, so each one is written into its own file. Their names are
+        short and relative to the directory, so that the command line of
+        openssl stays short also with many devices.
+        """
+        if not self.cms_recipients:
+            return []
+        files = []
+        for path in self.cms_recipients:
+            if os.path.isdir(path):
+                names = sorted(os.listdir(path))
+                files += [
+                    os.path.join(path, n) for n in names
+                    if os.path.isfile(os.path.join(path, n))
+                ]
+            elif os.path.isfile(path):
+                files.append(path)
+            else:
+                logging.critical("Recipient certificate %s not found", path)
+                sys.exit(1)
+        certs = {}
+        for name in files:
+            try:
+                with open(name, "r", encoding="ascii") as f:
+                    found = self.PEM_CERT.findall(f.read())
+            except (OSError, UnicodeDecodeError) as error:
+                logging.critical("Cannot read recipient certificate %s: %s", name, error)
+                sys.exit(1)
+            if not found:
+                logging.critical("No PEM certificate in %s", name)
+                sys.exit(1)
+            for cert in found:
+                # a device given twice is a recipient once
+                certs.setdefault(cert, name)
+        # not a name an artifact can get in the same directory
+        self.cms_dir = mkdtemp(prefix=".recipients-", dir=self.temp.name)
+        recipients = []
+        for n, cert in enumerate(certs):
+            recipients.append(str(n))
+            with open(os.path.join(self.cms_dir, str(n)), "w", encoding="ascii") as f:
+                f.write(cert + "\n")
+        logging.info("sw-description is encrypted for %d devices", len(recipients))
+        return recipients
+
+    def encrypt_swdesc_cms(self, swdesc_filename, recipients):
+        """Encrypts sw-description with CMS for the recipient certificates"""
+        swdesc_enc = swdesc_filename + ".cms"
+        # -binary: sw-description must not be changed to CRLF, or the
+        # signature, done on the plain file, does not match anymore
+        cmd = [
+            "openssl", "cms", "-encrypt", "-binary", "-aes-256-cbc",
+            "-in", swdesc_filename, "-out", swdesc_enc, "-outform", "DER",
+        ] + recipients
+        try:
+            subprocess.run(
+                cmd, check=True, capture_output=True, text=True, cwd=self.cms_dir
+            )
+        except subprocess.CalledProcessError as error:
+            logging.critical(
+                "Cannot encrypt sw-description with CMS: %s", error.stderr.strip()
+            )
+            sys.exit(1)
+        except OSError as error:
+            if error.errno == errno.E2BIG:
+                logging.critical(
+                    "Cannot encrypt sw-description for %d devices at once: "
+                    "split them into groups, a SWU for each group",
+                    len(recipients),
+                )
+            else:
+                logging.critical("Cannot encrypt sw-description with CMS: %s", error)
+            sys.exit(1)
+        shutil.copyfile(swdesc_enc, swdesc_filename)
 
     def _expand_variable(self, m):
         name = m.group("variable_name")

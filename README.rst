@@ -40,6 +40,11 @@ optional arguments:
   -s SW_DESCRIPTION, --sw-description SW_DESCRIPTION
                         sw-description template for the create command
   -t, --encrypt-swdesc  Encrypt sw-description
+  --cms-recipient CMS_RECIPIENT
+                        device certificates: sw-description is encrypted
+                        asymmetrically with CMS for all of them. A file with
+                        one or more PEM certificates, or a directory with such
+                        files, can be repeated
   -a ARTIFACTORY, --artifactory ARTIFACTORY
                         list of directories where artifacts are searched
   -o SWU_FILE, --swu-file SWU_FILE
@@ -139,6 +144,34 @@ do not configure raw RSA or custom signers.
 
 The ``sign`` command only replaces ``sw-description.sig``.
 Use ``create`` to generate or refresh numbered slots.
+
+Asymmetrically encrypted sw-description
+---------------------------------------
+
+``--cms-recipient`` encrypts sw-description with CMS for a list of device
+certificates, as described in "Asymmetrically Encrypted Update Images" of the
+SWUpdate documentation: each device decrypts it with its own private key.
+SWUpdate must be built with ``CONFIG_ASYM_ENCRYPTED_SW_DESCRIPTION``, and gets
+the key pair of the device with ``-K``.
+
+``--cms-recipient`` takes a file with one or more PEM certificates, or a
+directory: all its files are read, and each must contain at least one PEM
+certificate. It can be repeated, and a certificate found twice is used once.
+So a group of devices is given with its directory, without a long command line::
+
+    swugenerator -o output.swu -a . -s sw-description.in \
+        -k CMS,key.pem,ca.crt --cms-recipient certs/group-01 create
+
+sw-description grows with the number of devices, about 280 bytes for each
+device with secp521r1 keys, and each device downloads all of it: split many
+devices into groups, a SWU for each group.
+
+The artifacts are still encrypted with AES. As SWUpdate has no AES key of its own
+in this mode, the key of each encrypted artifact is stored as ``aes-key`` in
+sw-description, next to its ``ivt``. Without ``-K``, each artifact gets a new
+random key, so the keys change with every SWU; with ``-K``, its key is used for all
+artifacts. sw-description is signed before it is encrypted, as SWUpdate verifies
+the decrypted file. ``--cms-recipient`` cannot be used together with ``-t``.
 
 Extra files
 -----------
