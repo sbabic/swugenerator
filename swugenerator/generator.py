@@ -246,6 +246,11 @@ class SWUGenerator:
         entry["filename"] = new.newfilename
         if not self.nohash:
             entry["sha256"] = new.getsha256()
+        # size is checked by SWUpdate against the file in the SWU, after
+        # compression and encryption: $swupdate_get_size() returns the
+        # size of the original file, set it again like sha256
+        if "size" in entry:
+            entry["size"] = type(entry["size"])(os.path.getsize(new.fullfilename))
         # with --no-encrypt, keep the ivt set in sw-description, if any
         if processing[2]:
             entry["ivt"] = new.ivt

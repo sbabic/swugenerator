@@ -90,6 +90,10 @@ For a compressed artifact, the property ``decompressed-size`` is set to the size
 of the original file, and for an encrypted one ``decrypted-size``. SWUpdate uses
 them to check that the output has enough free space.
 
+``size``, if an entry has it (for example ``size = $swupdate_get_size(file);``),
+is instead set to the size of the file as it is stored in the SWU, after
+compression and encryption: SWUpdate refuses the SWU if it does not match.
+
 SWUpdate up to 2026.05.2 also uses this size, when not ``installed-directly``,
 to check the free space before an artifact is copied to TMPDIR, although the
 file is stored there as it is in the SWU, still compressed or encrypted. If
