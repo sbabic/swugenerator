@@ -4,6 +4,8 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -127,17 +129,95 @@ LIBCONFIG = """software =
 }
 """
 
-
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
-def test_cms_with_two_signers(workdir):
+@pytest.mark.parametrize("cms_key", ["ec", "ML-DSA-65"])
+def test_mixed_rsa_cms_signatures(workdir, cms_key):
+    def openssl(*args):
+        return subprocess.run(["openssl", *args], cwd=workdir, check=True,
+                              capture_output=True)
+
+    openssl("genpkey", "-algorithm", "RSA", "-out", "rsa.pem")
+    openssl("pkey", "-in", "rsa.pem", "-pubout", "-out", "rsa.pub")
+    if cms_key == "ec":
+        openssl("genpkey", "-algorithm", "EC", "-pkeyopt",
+                "ec_paramgen_curve:prime256v1", "-out", "cms.key")
+    else:
+        algorithms = openssl("list", "-signature-algorithms").stdout
+        if b"ML-DSA-65" not in algorithms:
+            pytest.skip("OpenSSL does not support ML-DSA-65")
+        openssl("genpkey", "-algorithm", cms_key, "-out", "cms.key")
+    openssl("req", "-new", "-x509", "-key", "cms.key", "-out", "cms.pem",
+            "-subj", "/CN=CMS signer", "-days", "1")
+    desc = workdir / "sw-description"
+    desc.write_text(LIBCONFIG)
+    swu = workdir / "mixed.swu"
+    main.parse_args(["-a", str(workdir), "-s", str(desc), "-o", str(swu),
+                     "-k", f"RSA,{workdir / 'rsa.pem'}", "--sign-extra",
+                     f"CMS,{workdir / 'cms.key'},{workdir / 'cms.pem'}",
+                     "--sign-extra", f"RSA,{workdir / 'rsa.pem'}",
+                     "--cms-md", "sha512", "create"])
+    out = workdir / "extracted"
+    out.mkdir()
+    assert extract(swu, out) == [
+        "sw-description", "sw-description.sig", "sw-description.sig1",
+        "sw-description.sig2", "rootfs.img",
+    ]
+    for suffix in ("", "2"):
+        openssl("dgst", "-sha256", "-verify", "rsa.pub", "-signature",
+                f"extracted/sw-description.sig{suffix}", "extracted/sw-description")
+    openssl("cms", "-verify", "-binary", "-inform", "DER", "-in",
+            "extracted/sw-description.sig1", "-content", "extracted/sw-description",
+            "-CAfile", "cms.pem", "-purpose", "any", "-out", "verified")
+
+
+@pytest.mark.parametrize("size", [None, 0, 1024 * 1024, "fail"])
+def test_invalid_additional_signature(workdir, caplog, size):
+    desc = workdir / "sw-description"
+    desc.write_text(LIBCONFIG)
+    swu = workdir / "bad.swu"
+    script = workdir / "sign.py"
+    script.write_text(
+        "import sys\nfrom pathlib import Path\n"
+        f"size = {size!r}\n"
+        "if size == 'fail':\n    sys.exit(1)\n"
+        "if size is not None:\n    Path(sys.argv[2]).write_bytes(bytes(size))\n"
+    )
+    with pytest.raises(SystemExit):
+        main.parse_args(["-a", str(workdir), "-s", str(desc), "-o", str(swu),
+                         "-k", "CUSTOM,cp", "--sign-extra", f"CUSTOM,{sys.executable},{script}",
+                         "create"])
+    assert sum("sw-description.sig1" in record.message for record in caplog.records) == 1
+    assert not swu.exists()
+
+
+def cms_test_certs(workdir, count):
     certs = []
-    for n in ("1", "2"):
+    for n in range(1, count + 1):
         key, cert = workdir / f"key{n}.pem", workdir / f"cert{n}.pem"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
                         "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", str(key),
                         "-out", str(cert), "-subj", f"/CN=signer{n}", "-days", "1"],
                        check=True, capture_output=True)
         certs.append((key, cert))
+    return certs
+
+
+def verify_cms_signature(signature: Path, manifest: Path) -> str:
+    subprocess.run(
+        ["openssl", "cms", "-verify", "-inform", "DER", "-binary", "-noverify",
+         "-in", str(signature), "-content", str(manifest), "-out", "/dev/null"],
+        check=True, capture_output=True,
+    )
+    return subprocess.run(
+        ["openssl", "cms", "-cmsout", "-print", "-inform", "DER",
+         "-in", str(signature)],
+        check=True, capture_output=True, text=True,
+    ).stdout
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
+def test_cms_with_two_signers(workdir):
+    certs = cms_test_certs(workdir, 2)
     (workdir / "sw-description").write_text(LIBCONFIG)
     swu = workdir / "out.swu"
     main.parse_args(["-a", str(workdir), "-s", str(workdir / "sw-description"),
@@ -149,18 +229,36 @@ def test_cms_with_two_signers(workdir):
     out.mkdir()
     assert extract(swu, out) == ["sw-description", "sw-description.sig", "rootfs.img"]
 
-    printed = subprocess.run(["openssl", "cms", "-cmsout", "-print", "-inform", "DER",
-                              "-in", str(out / "sw-description.sig")],
-                             check=True, capture_output=True, text=True).stdout
+    printed = verify_cms_signature(out / "sw-description.sig", out / "sw-description")
     # one SignerInfo for each signer, both with the digest given
     signer_infos = printed[printed.index("signerInfos:"):]
     assert signer_infos.count("d.issuerAndSerialNumber") == 2
     assert signer_infos.count("algorithm: sha512") == 2
-    # both signatures verify (chain not checked: the certificates are self-signed)
-    subprocess.run(["openssl", "cms", "-verify", "-inform", "DER", "-binary", "-noverify",
-                    "-in", str(out / "sw-description.sig"),
-                    "-content", str(out / "sw-description"), "-out", "/dev/null"],
-                   check=True, capture_output=True)
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
+def test_numbered_cms_uses_shared_options(workdir):
+    certs = cms_test_certs(workdir, 4)
+    desc = workdir / "sw-description"
+    desc.write_text(LIBCONFIG)
+    swu = workdir / "numbered.swu"
+    main.parse_args(
+        ["-a", str(workdir), "-s", str(desc), "-o", str(swu),
+         "-k", f"CMS,{certs[0][0]},{certs[0][1]}",
+         "-k", f"CMS,{certs[1][0]},{certs[1][1]}",
+         "--sign-extra", f"CMS,{certs[2][0]},{certs[2][1]}",
+         "--cms-md", "sha512", "--cms-certfile", str(certs[3][1]), "create"]
+    )
+    out = workdir / "extracted"
+    out.mkdir()
+    assert extract(swu, out) == ["sw-description", "sw-description.sig",
+                                 "sw-description.sig1", "rootfs.img"]
+    for name, count in [("sw-description.sig", 2), ("sw-description.sig1", 1)]:
+        printed = verify_cms_signature(out / name, out / "sw-description")
+        assert "CN=signer4" in printed
+        signers = printed[printed.index("signerInfos:"):]
+        assert signers.count("d.issuerAndSerialNumber") == count
+        assert signers.count("algorithm: sha512") == count
 
 
 def test_json_sw_description(workdir):

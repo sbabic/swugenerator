@@ -17,7 +17,7 @@ import libconf
 
 from swugenerator import __about__, generator, mender, signer, swu_file
 
-from swugenerator.swu_sign import SWUSignCMS, SWUSignCustom, SWUSignPKCS11, SWUSignRSA
+from swugenerator.swu_sign import SWUSign, SWUSignCMS, SWUSignCustom, SWUSignPKCS11, SWUSignRSA
 
 
 class InvalidKeyFile(ValueError):
@@ -193,14 +193,23 @@ def parse_signing_options(
                 sign.add_signer(other.key, other.cert, other.passin, other.certfile)
             except ValueError as error:
                 raise InvalidSigningOption(str(error)) from error
-    if cms_md or cms_certfiles:
-        if not isinstance(sign, SWUSignCMS):
-            raise InvalidSigningOption("--cms-md and --cms-certfile need CMS signing")
-        if cms_md:
-            sign.set_md(cms_md)
-        for certfile in cms_certfiles or []:
-            sign.add_certfile(certfile)
+    set_cms_options([sign], cms_md, cms_certfiles)
     return sign
+
+
+def set_cms_options(
+    signatures: List[SWUSign], md: Optional[str], certfiles: Optional[List[str]]
+) -> None:
+    if not (md or certfiles):
+        return
+    cms = [sign for sign in signatures if isinstance(sign, SWUSignCMS)]
+    if not cms:
+        raise InvalidSigningOption("--cms-md and --cms-certfile need CMS signing")
+    for sign in cms:
+        if md:
+            sign.set_md(md)
+        for certfile in certfiles or []:
+            sign.add_certfile(certfile)
 
 
 def set_log_level(arg: str) -> str:
@@ -262,6 +271,7 @@ def create_swu(args: argparse.Namespace) -> None:
         args.add_file,
         args.keep_names,
         args.embedded_script,
+        args.sign_extra,
     )
     try:
         swu.process()
@@ -408,6 +418,13 @@ def parse_args(args: List[str]) -> None:
         default=None,
         help="message digest for CMS signing (openssl cms -md), "
         "default: the one of the keys",
+    )
+
+    parser.add_argument(
+        "--sign-extra",
+        action="append",
+        default=[],
+        help="additional signature for create, using -k syntax; can be repeated",
     )
 
     parser.add_argument(
@@ -579,11 +596,22 @@ def parse_args(args: List[str]) -> None:
         help="compression of header and payload, default: gzip",
     )
     args = parser.parse_args(args)
+    if args.sign_extra and args.func is not create_swu:
+        parser.error("--sign-extra requires create")
+    try:
+        generator.validate_signature_layout(bool(args.sign), len(args.sign_extra))
+    except ValueError as error:
+        parser.error(str(error))
     if args.sign:
         try:
-            args.sign = parse_signing_options(args.sign, args.engine, args.keyform,
-                                              args.provider, args.provider_path,
-                                              args.cms_md, args.cms_certfile)
+            crypto = (args.engine, args.keyform, args.provider, args.provider_path)
+            args.sign = parse_signing_options(args.sign, *crypto)
+            args.sign_extra = [
+                parse_signing_option(arg, *crypto) for arg in args.sign_extra
+            ]
+            set_cms_options(
+                [args.sign, *args.sign_extra], args.cms_md, args.cms_certfile
+            )
         except InvalidSigningOption as error:
             parser.error(str(error))
     elif args.cms_md or args.cms_certfile:

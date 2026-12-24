@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from enum import Enum
+from typing import Optional
 
 
 class SWUSign:
@@ -35,13 +36,23 @@ class SWUSign:
     def set_certfile(self, certfile):
         self.certfile = certfile
 
-    def sign(self):
+    def sign(self, signature_name: Optional[str] = None) -> None:
         try:
             subprocess.run(self.signcmd, check=True, text=True)
         except subprocess.CalledProcessError:
-            logging.critical(
-                "SWU cannot be signed, signing command was %s", self.signcmd
-            )
+            if signature_name:
+                logging.critical(
+                    "Cannot generate %s: signing command failed", signature_name
+                )
+            else:
+                logging.critical(
+                    "SWU cannot be signed, signing command was %s", self.signcmd
+                )
+            sys.exit(1)
+        except OSError as error:
+            if not signature_name:
+                raise
+            logging.critical("Cannot generate %s: %s", signature_name, error)
             sys.exit(1)
 
 

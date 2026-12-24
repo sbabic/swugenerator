@@ -17,6 +17,27 @@ from swugenerator.swu_file import SWUFile
 from swugenerator.artifact import Artifact
 
 
+MAX_EXTRA_SIGNATURES = 4
+MAX_EXTRA_SIGNATURE_SIZE = 1024 * 1024
+SIGNATURE_NAME = "sw-description.sig"
+
+
+def is_signature_name(name: str) -> bool:
+    suffix = name[len(SIGNATURE_NAME):]
+    return name.startswith(SIGNATURE_NAME) and (
+        not suffix or (suffix.isascii() and suffix.isdigit())
+    )
+
+
+def validate_signature_layout(has_primary: bool, extra_count: int) -> None:
+    if extra_count and not has_primary:
+        raise ValueError("--sign-extra requires -k/--sign")
+    if extra_count > MAX_EXTRA_SIGNATURES:
+        raise ValueError(
+            f"at most {MAX_EXTRA_SIGNATURES} additional signatures are supported"
+        )
+
+
 class SWUGenerator:
     # functions that can be called from sw-description as $name(parms)
     TEMPLATE_FUNCTIONS = ("swupdate_get_sha256", "swupdate_get_size")
@@ -38,7 +59,10 @@ class SWUGenerator:
         extra_files=None,
         keep_names=False,
         embedded_scripts=None,
+        extra_signers=None,
     ):
+        self.extra_signers = list(extra_signers or [])
+        validate_signature_layout(bool(crypt), len(self.extra_signers))
         self.swdescription = template
         # encrypted artifacts keep their name, without .enc
         self.keep_names = keep_names
@@ -123,6 +147,9 @@ class SWUGenerator:
     def process_entry(self, entry):
         if "filename" not in entry:
             return
+        if self.extra_signers and is_signature_name(entry["filename"]):
+            logging.critical("%s is a reserved signature filename", entry["filename"])
+            sys.exit(1)
         # the SWU is flat, a filename cannot have a directory
         if os.path.basename(entry["filename"]) != entry["filename"]:
             logging.critical(
@@ -282,7 +309,9 @@ class SWUGenerator:
                     "Invalid extra file %s: no directory is allowed", name
                 )
                 sys.exit(1)
-            if name in ("sw-description", "sw-description.sig"):
+            if name in ("sw-description", SIGNATURE_NAME) or (
+                self.extra_signers and is_signature_name(name)
+            ):
                 logging.critical("%s cannot be added as extra file", name)
                 sys.exit(1)
             # already in the SWU, as an artifact of sw-description
@@ -362,10 +391,13 @@ class SWUGenerator:
         sw = Artifact("sw-description")
         sw.fullfilename = os.path.join(self.temp.name, sw.filename)
         self.artifacts.append(sw)
+        signatures = []
         if self.signtool:
-            sig = Artifact("sw-description.sig")
-            sig.fullfilename = os.path.join(self.temp.name, "sw-description.sig")
-            self.artifacts.append(sig)
+            for index, tool in enumerate([self.signtool, *self.extra_signers]):
+                sig = Artifact(f"{SIGNATURE_NAME}{index}" if index else SIGNATURE_NAME)
+                sig.fullfilename = os.path.join(self.temp.name, sig.filename)
+                self.artifacts.append(sig)
+                signatures.append((tool, sig))
 
         for entry in self.filelist:
             self.process_entry(entry)
@@ -387,11 +419,20 @@ class SWUGenerator:
         swdesc_filename = os.path.join(self.temp.name, sw.filename)
         self.save_swdescription(swdesc_filename, swdesc)
 
-        if self.signtool:
-            sw_desc_in = swdesc_filename
-            sw_desc_out = os.path.join(self.temp.name, "sw-description.sig")
-            self.signtool.prepare_cmd(sw_desc_in, sw_desc_out)
-            self.signtool.sign()
+        for index, (tool, sig) in enumerate(signatures):
+            tool.prepare_cmd(swdesc_filename, sig.fullfilename)
+            if not index:
+                tool.sign()
+                continue
+            tool.sign(signature_name=sig.filename)
+            try:
+                size = os.path.getsize(sig.fullfilename)
+            except OSError as error:
+                logging.critical("Cannot generate %s: %s", sig.filename, error)
+                sys.exit(1)
+            if not 0 < size < MAX_EXTRA_SIGNATURE_SIZE:
+                logging.critical("%s must be nonempty and smaller than 1 MiB", sig.filename)
+                sys.exit(1)
 
         # Encrypt sw-description if required
         if self.encryptswdesc:

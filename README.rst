@@ -118,6 +118,28 @@ certificate must be in its trust store. The signers must use the same password f
 default digest, such as ML-DSA; one digest is used for all signers), and
 ``--cms-certfile`` adds a file with intermediate certificates (can be repeated).
 
+Additional signature files
+--------------------------
+
+Use ``--sign-extra`` with ``create`` to write a separate signature over
+the same manifest. The ``-k`` signature is written to ``sw-description.sig``.
+Each ``--sign-extra`` uses the same argument syntax as ``-k`` and writes
+one numbered signature immediately after it, in order. Up to four
+additional signatures are supported, each nonempty and smaller than 1 MiB::
+
+    swugenerator -o output.swu -a . -s sw-description.in \
+        -k RSA,rsa.key --sign-extra CMS,mldsa.key,mldsa.crt --cms-md sha512 create
+
+Verifying a numbered slot requires SWUpdate with ``signature-index`` support.
+Repeating ``-k CMS,...`` still adds signers to a single signature.
+Each CMS signer argument can include its own certificate chain file.
+The CLI options ``--cms-md``, ``--cms-certfile``, ``--engine``, ``--keyform``,
+``--provider`` and ``--provider-path`` are shared by all CMS slots; they
+do not configure raw RSA or custom signers.
+
+The ``sign`` command only replaces ``sw-description.sig``.
+Use ``create`` to generate or refresh numbered slots.
+
 Extra files
 -----------
 
