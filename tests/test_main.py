@@ -53,6 +53,27 @@ def test_extract_keys_returns_none_from_key_file_thats_invalid(invalid_key_file)
     assert main.extract_keys(str(invalid_key_file)) == (VALID_KEY, None)
 
 
+@pytest.mark.parametrize(
+    "content, expected",
+    [
+        # old format with spaces around "="
+        (f"key = {VALID_KEY}\niv = {VALID_IV}\n", (VALID_KEY, VALID_IV)),
+        # format documented for SWUpdate, any whitespace
+        (f"{VALID_KEY} {VALID_IV}\n", (VALID_KEY, VALID_IV)),
+        (f"{VALID_KEY}  {VALID_IV}", (VALID_KEY, VALID_IV)),
+        (f"{VALID_KEY}\t{VALID_IV}\n", (VALID_KEY, VALID_IV)),
+        (f"{VALID_KEY}\n", (VALID_KEY, None)),
+        # no key: swugenerator reports it later
+        ("", (None, None)),
+        ("\n", (None, None)),
+    ],
+)
+def test_extract_keys_formats(tmp_path, content, expected):
+    key_file = tmp_path / "key.txt"
+    key_file.write_text(content)
+    assert main.extract_keys(str(key_file)) == expected
+
+
 def test_extract_keys_returns_exception_from_key_file_that_dne():
     with pytest.raises(main.InvalidKeyFile):
         main.extract_keys("foo/bar/baz.txt")

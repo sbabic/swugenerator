@@ -48,7 +48,8 @@ def extract_keys(keyfile: str) -> Tuple[Optional[str], Optional[str]]:
         raise InvalidKeyFile(f"Failed to open key file {keyfile}") from error
 
     enc_key, init_vec = None, None
-    if "key=" in data:
+    # key=... and iv=... on their own lines, with or without spaces
+    if "=" in data:
         lines = data.split("\n")
         for line in lines:
             key, value = (
@@ -59,8 +60,10 @@ def extract_keys(keyfile: str) -> Tuple[Optional[str], Optional[str]]:
             if key == "iv":
                 init_vec = value
     else:
-        key_iv = data.rstrip("\n").split()
-        enc_key = key_iv[0]
+        # key and optional IV on one line, as documented for SWUpdate
+        key_iv = data.split()
+        if key_iv:
+            enc_key = key_iv[0]
         if len(key_iv) == 2:
             init_vec = key_iv[1]
     return enc_key, init_vec
