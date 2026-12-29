@@ -1,11 +1,14 @@
 # pylint: disable=C0114,C0116,W0621
 """This file hosts integration tests to ensure tool creates valid SWUs"""
+from collections.abc import Mapping
 from itertools import zip_longest
 from pathlib import Path
+import re
 import pytest
 import shutil
 
 import libarchive
+import libconf
 
 from swugenerator import main
 
@@ -84,14 +87,85 @@ def signing_key(input_directory):
 
 
 @pytest.fixture()
-def encryption_key(input_directory):
-    """Creates encryption key"""
-    encryption_key_filename = "valid_key.txt"
+def encryption_key_legacy(input_directory):
+    """Creates encryption key legacy format"""
+    encryption_key_filename = "valid_key_legacy.txt"
     encryption_key_path = input_directory / encryption_key_filename
     with encryption_key_path.open("w") as key_key_fd:
         key_key_fd.write(f"key={VALID_KEY}\niv={VALID_IV}")
     return encryption_key_path
 
+@pytest.fixture()
+def encryption_key(input_directory):
+    """Creates encryption key"""
+    encryption_key_filename = "valid_key.txt"
+    encryption_key_path = input_directory / encryption_key_filename
+    with encryption_key_path.open("w") as key_key_fd:
+        key_key_fd.write(f"{VALID_KEY} {VALID_IV}")
+    return encryption_key_path
+
+@pytest.fixture()
+def encryption_key_tab(input_directory):
+    """Creates encryption key"""
+    encryption_key_filename = "valid_key_tab.txt"
+    encryption_key_path = input_directory / encryption_key_filename
+    with encryption_key_path.open("w") as key_key_fd:
+        key_key_fd.write(f"{VALID_KEY}\t{VALID_IV}")
+    return encryption_key_path
+
+@pytest.fixture()
+def encryption_key_no_iv(input_directory):
+    """Creates encryption key without iv"""
+    encryption_key_filename = "valid_key_no_iv.txt"
+    encryption_key_path = input_directory / encryption_key_filename
+    with encryption_key_path.open("w") as key_key_fd:
+        key_key_fd.write(f"{VALID_KEY}")
+    return encryption_key_path
+
+
+def load_sw_description(output_swu):
+    with libarchive.file_reader(str(output_swu)) as archive:
+        for entry in archive:
+            if entry.pathname == "sw-description":
+                return libconf.loads(b"".join(entry.get_blocks()).decode("utf-8"))
+    raise AssertionError("sw-description not found in SWU")
+
+
+def iter_encrypted_entries(node):
+    if isinstance(node, Mapping):
+        if node.get("encrypted") is True:
+            yield node
+        for value in node.values():
+            yield from iter_encrypted_entries(value)
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            yield from iter_encrypted_entries(item)
+
+
+def validate_iv(output_swu, expected_iv=None):
+    """Validate IVs of encrypted entries against sw-description"""
+    entries = list(iter_encrypted_entries(load_sw_description(output_swu)))
+    if not entries:
+        print("No encrypted entries found in sw-description")
+        return False
+
+    for entry in entries:
+        filename = entry.get("filename")
+        ivt = entry.get("ivt")
+
+        if ivt is None:
+            print(f"{filename} has no ivt")
+            return False
+
+        if expected_iv is not None:
+            if ivt != expected_iv:
+                print(f"{filename} has ivt {ivt}, expected {expected_iv}")
+                return False
+        elif not re.fullmatch(r"[0-9a-f]{32}", str(ivt)):
+            print(f"{filename} has invalid ivt {ivt}")
+            return False
+
+    return True
 
 def validate_swu(output_swu, encrypted=False):
     """Helper function to validate the output file against a pre-generated output file"""
@@ -159,6 +233,83 @@ def test_command_with_sign_flag_creates_valid_signed_swu(
     assert validate_swu(output_directory / output_file)
 
 
+def test_command_with_encryption_flag_creates_encrypted_swu_legacy(
+    artifactory,
+    encrypted_sw_description_template,
+    config_file,
+    encryption_key_legacy,
+    output_directory,
+):
+    output_file = "output.swu.enc"
+    command_args = [
+        "-s",
+        str(encrypted_sw_description_template),
+        "-a",
+        str(artifactory),
+        "-c",
+        str(config_file),
+        "-K",
+        str(encryption_key_legacy),
+        "-x",
+        "-o",
+        str((output_directory / output_file).resolve()),
+        "create",
+    ]
+    main.parse_args(command_args)
+    assert validate_swu(output_directory / output_file, encrypted=True)
+    assert validate_iv(output_directory / output_file, VALID_IV)
+
+def test_command_with_encryption_flag_creates_encrypted_swu_tab(
+    artifactory,
+    encrypted_sw_description_template,
+    config_file,
+    encryption_key_tab,
+    output_directory,
+):
+    output_file = "output.swu.enc"
+    command_args = [
+        "-s",
+        str(encrypted_sw_description_template),
+        "-a",
+        str(artifactory),
+        "-c",
+        str(config_file),
+        "-K",
+        str(encryption_key_tab),
+        "-x",
+        "-o",
+        str((output_directory / output_file).resolve()),
+        "create",
+    ]
+    main.parse_args(command_args)
+    assert validate_swu(output_directory / output_file, encrypted=True)
+    assert validate_iv(output_directory / output_file, VALID_IV)
+
+def test_command_with_encryption_flag_creates_encrypted_swu_no_iv(
+    artifactory,
+    encrypted_sw_description_template,
+    config_file,
+    encryption_key_no_iv,
+    output_directory,
+):
+    output_file = "output.swu.enc"
+    command_args = [
+        "-s",
+        str(encrypted_sw_description_template),
+        "-a",
+        str(artifactory),
+        "-c",
+        str(config_file),
+        "-K",
+        str(encryption_key_no_iv),
+        "-o",
+        str((output_directory / output_file).resolve()),
+        "create",
+    ]
+    main.parse_args(command_args)
+    assert validate_swu(output_directory / output_file, encrypted=True)
+    # In this case ivt is random so we can not check against valid iv
+
 def test_command_with_encryption_flag_creates_encrypted_swu(
     artifactory,
     encrypted_sw_description_template,
@@ -176,12 +327,14 @@ def test_command_with_encryption_flag_creates_encrypted_swu(
         str(config_file),
         "-K",
         str(encryption_key),
+        "-x",
         "-o",
         str((output_directory / output_file).resolve()),
         "create",
     ]
     main.parse_args(command_args)
     assert validate_swu(output_directory / output_file, encrypted=True)
+    assert validate_iv(output_directory / output_file, VALID_IV)
 
 
 def test_command_with_sign_flag_and_encrypt_flag_creates_signed_encrypted_swu(
